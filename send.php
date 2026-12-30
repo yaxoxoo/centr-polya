@@ -105,24 +105,42 @@ if (!empty($cfg['mail_to'])) {
 }
 
 // --- ВКонтакте: сообщение от имени группы ---
-if (!empty($cfg['vk_token']) && !empty($cfg['vk_peer_ids'])) {
+function vk_call($method, array $params) {
+    $url  = 'https://api.vk.com/method/' . $method;
+    $body = http_build_query($params + ['v' => '5.199']);
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => $body,
+            CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 8]);
+        $res = curl_exec($ch);
+        curl_close($ch);
+    } else {
+        $res = @file_get_contents($url, false, stream_context_create(['http' => [
+            'method' => 'POST', 'header' => "Content-Type: application/x-www-form-urlencoded\r\n",
+            'content' => $body, 'timeout' => 8]]));
+    }
+    return $res ? (json_decode($res, true) ?: []) : [];
+}
+
+$vkToken = trim($cfg['vk_token'] ?? '');
+if ($vkToken !== '' && !empty($cfg['vk_peer_ids'])) {
     foreach ((array)$cfg['vk_peer_ids'] as $peer) {
         // получатель: числовой ID (123456) или короткий адрес страницы (alex__smr)
-        $to = ctype_digit((string)$peer) ? ['peer_id' => (int)$peer] : ['domain' => (string)$peer];
-        $payload = http_build_query([
-            'access_token' => $cfg['vk_token'],
-            'v'            => '5.199',
+        $uid = ctype_digit((string)$peer) ? (int)$peer : 0;
+        if (!$uid) {
+            $r = vk_call('utils.resolveScreenName', ['access_token' => $vkToken, 'screen_name' => (string)$peer]);
+            if (($r['response']['type'] ?? '') === 'user') $uid = (int)$r['response']['object_id'];
+        }
+        if (!$uid) {
+            error_log('centr-polya send.php: ВК не отправил сообщение ' . $peer . ': страница не найдена');
+            continue;
+        }
+        $data = vk_call('messages.send', [
+            'access_token' => $vkToken,
+            'peer_id'      => $uid,
             'random_id'    => random_int(1, PHP_INT_MAX),
             'message'      => $text,
-        ] + $to);
-        $ctx = stream_context_create(['http' => [
-            'method'  => 'POST',
-            'header'  => "Content-Type: application/x-www-form-urlencoded\r\n",
-            'content' => $payload,
-            'timeout' => 8,
-        ]]);
-        $res  = @file_get_contents('https://api.vk.com/method/messages.send', false, $ctx);
-        $data = $res ? json_decode($res, true) : null;
+        ]);
         if (isset($data['response'])) {
             $sent = true;
         } else {
